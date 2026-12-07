@@ -95,7 +95,10 @@
     menuCount: 44
   };
 
-  const EMPTY_CAL = { disabledDays: [], specialDays: [], lastChildIndex: {}, lastMenuNumber: 0 };
+  // Función, no constante: cada mes necesita sus propios arreglos y objetos
+  function newCal() {
+    return { disabledDays: [], specialDays: [], lastChildIndex: {}, lastMenuNumber: 0 };
+  }
 
   function getFirebaseConfig() {
     return window.FIREBASE_CONFIG || null;
@@ -322,7 +325,8 @@ container.querySelectorAll('.btn-move').forEach(btn => {
 
   function getFirstDayOfMonth(year, month) {
     let day = new Date(year, month, 1).getDay();
-    if (day === 0 || day === 6) return 4;
+    // Sábado o domingo: el 1 no es día hábil, así que el lunes siguiente va en la primera columna
+    if (day === 0 || day === 6) return 0;
     return day - 1;
   }
 
@@ -376,7 +380,7 @@ container.querySelectorAll('.btn-move').forEach(btn => {
   function toggleDisabledDay(day) {
     const key = getCalendarKey();
     if (!data.calendar[key]) {
-      data.calendar[key] = { ...EMPTY_CAL };
+      data.calendar[key] = newCal();
     }
     const idx = (data.calendar[key].disabledDays || []).indexOf(day);
     if (idx > -1) {
@@ -427,7 +431,7 @@ container.querySelectorAll('.btn-move').forEach(btn => {
   function toggleSpecialDay(day) {
     const key = getCalendarKey();
     if (!data.calendar[key]) {
-      data.calendar[key] = { ...EMPTY_CAL };
+      data.calendar[key] = newCal();
     }
     const idx = (data.calendar[key].specialDays || []).indexOf(day);
     if (idx > -1) {
@@ -444,7 +448,7 @@ container.querySelectorAll('.btn-move').forEach(btn => {
   function generateCombinedCalendar() {
     const key = getCalendarKey();
     if (!data.calendar[key]) {
-      data.calendar[key] = { ...EMPTY_CAL };
+      data.calendar[key] = newCal();
     }
     const calData = data.calendar[key];
     const disabledDays = calData.disabledDays || [];
