@@ -47,6 +47,7 @@
     <h4>Días inhábiles</h4>
     <p class="hint">Haz clic en un día para marcarlo como inhabil.</p>
     <div class="disabled-days-grid" id="disabledDaysGrid"></div>
+    <div class="disabled-labels" id="disabledLabels"></div>
   </div>
 
   <div class="special-days-section">
@@ -97,7 +98,7 @@
 
   // Función, no constante: cada mes necesita sus propios arreglos y objetos
   function newCal() {
-    return { disabledDays: [], specialDays: [], lastChildIndex: {}, lastMenuNumber: 0 };
+    return { disabledDays: [], specialDays: [], lastChildIndex: {}, lastMenuNumber: 0, dayLabels: {} };
   }
 
   function getFirebaseConfig() {
@@ -134,6 +135,7 @@
         for (const k in cal) {
           if (!cal[k].disabledDays) cal[k].disabledDays = [];
           if (!cal[k].specialDays) cal[k].specialDays = [];
+          if (!cal[k].dayLabels) cal[k].dayLabels = {};
         }
         data.calendar = cal;
         renderAll();
@@ -375,6 +377,56 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       cell.addEventListener('click', () => toggleDisabledDay(d));
       grid.appendChild(cell);
     }
+    renderDisabledLabels();
+  }
+
+  function renderDisabledLabels() {
+    const box = document.getElementById('disabledLabels');
+    box.innerHTML = '';
+    const disabled = getDisabledDays().slice().sort((a, b) => a - b);
+    if (disabled.length === 0) return;
+
+    const calData = data.calendar[getCalendarKey()] || {};
+    const labels = calData.dayLabels || {};
+
+    disabled.forEach(d => {
+      const row = document.createElement('div');
+      row.className = 'day-label-row';
+
+      const label = document.createElement('span');
+      label.textContent = 'Día ' + d + ':';
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.maxLength = 40;
+      input.placeholder = 'Ej. Vacaciones, Día del maestro';
+      input.value = labels[d] || '';
+      input.addEventListener('change', () => setDayLabel(d, input.value));
+
+      row.appendChild(label);
+      row.appendChild(input);
+      box.appendChild(row);
+    });
+  }
+
+  function setDayLabel(day, text) {
+    const key = getCalendarKey();
+    if (!data.calendar[key]) {
+      data.calendar[key] = newCal();
+    }
+    const calData = data.calendar[key];
+    calData.dayLabels = calData.dayLabels || {};
+    const clean = text.trim();
+    if (clean) {
+      calData.dayLabels[day] = clean;
+    } else {
+      delete calData.dayLabels[day];
+    }
+    saveData();
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
   function toggleDisabledDay(day) {
@@ -385,6 +437,9 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     const idx = (data.calendar[key].disabledDays || []).indexOf(day);
     if (idx > -1) {
       data.calendar[key].disabledDays.splice(idx, 1);
+      if (data.calendar[key].dayLabels) {
+        delete data.calendar[key].dayLabels[day];
+      }
     } else {
       data.calendar[key].disabledDays.push(day);
     }
@@ -453,6 +508,7 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     const calData = data.calendar[key];
     const disabledDays = calData.disabledDays || [];
     const specialDays = calData.specialDays || [];
+    const dayLabels = calData.dayLabels || {};
     const daysInMonth = getDaysInMonth(currentYear, currentMonth);
     const menuCount = parseInt(document.getElementById('menuCount').value) || 44;
     data.menuCount = menuCount;
@@ -516,7 +572,8 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       firstDay: getFirstDayOfMonth(currentYear, currentMonth),
       daysInMonth,
       disabledDays,
-      specialDays
+      specialDays,
+      dayLabels
     };
   }
 
@@ -567,6 +624,10 @@ container.querySelectorAll('.btn-move').forEach(btn => {
 
       html += '<td class="' + cellClass + '">';
       html += '<span class="day-number">' + d + '</span>';
+
+      if (isDisabled && cal.dayLabels && cal.dayLabels[d]) {
+        html += '<span class="day-label">' + escapeHtml(cal.dayLabels[d]) + '</span>';
+      }
 
       if (!isDisabled) {
         const isSpecial = cal.specialDays && cal.specialDays.includes(d);
@@ -714,6 +775,14 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       ctx.fillText(String(d), x + 8, y + 6);
+
+      if (isDis && cal.dayLabels && cal.dayLabels[d]) {
+        ctx.font = 'italic 13px Arial, sans-serif';
+        ctx.fillStyle = '#555';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cal.dayLabels[d], x + colW / 2, y + halfH, colW - 10);
+      }
 
       const isSpecial = cal.specialDays && cal.specialDays.includes(d);
       const mn = isSpecial ? 'Especial' : (cal.menuNumbers[d] ? 'M' + cal.menuNumbers[d] : '');

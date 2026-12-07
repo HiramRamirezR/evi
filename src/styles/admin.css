@@ -674,6 +674,40 @@
   background: #e6c200;
 }
 
+/* ===== LEYENDAS DE DIAS INHABILES ===== */
+.disabled-labels {
+  margin-top: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.day-label-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.day-label-row span {
+  min-width: 70px;
+}
+
+.day-label-row input {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.day-label {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-style: italic;
+  color: #555;
+}
+
 /* ===== CALENDARIO PREVIEW ===== */
 .calendar-preview {
   background: transparent;
