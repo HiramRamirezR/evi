@@ -43,6 +43,20 @@
     </div>
   </div>
 
+  <div class="menu-start-section">
+    <h4>Menú inicial del mes</h4>
+    <p class="hint">Déjalo vacío para que siga la numeración del mes anterior, o escribe el número con el que debe empezar este mes.</p>
+    <div class="menu-count-input">
+      <input type="number" id="startMenu" min="1" max="50" placeholder="Automático">
+    </div>
+  </div>
+
+  <div class="cell-style-section">
+    <h4>Fondo de las casillas</h4>
+    <label class="check-row"><input type="checkbox" id="cellBgToggle" checked> Poner fondo en las casillas</label>
+    <label class="check-row">Opacidad del fondo: <input type="range" id="cellOpacity" min="0" max="100" value="85"> <span id="cellOpacityLabel">85%</span></label>
+  </div>
+
   <div class="disabled-days-section">
     <h4>Días inhábiles</h4>
     <p class="hint">Haz clic en un día para marcarlo como inhabil.</p>
@@ -59,16 +73,17 @@
   <div class="image-upload-area">
     <h4>Imagen de fondo (opcional)</h4>
     <div class="upload-zone" id="uploadZone">
-      <p>Haz clic para seleccionar una imagen</p>
+      <p>Haz clic para subir una imagen nueva</p>
       <input type="file" id="bgImageInput" accept="image/*" style="display:none">
     </div>
     <img id="bgPreview" class="preview-img" style="display:none">
-    <button class="btn-remove-img" id="removeBgImage" style="display:none">Eliminar imagen</button>
+    <button class="btn-remove-img" id="removeBgImage" style="display:none">Quitar imagen de fondo</button>
+    <p class="hint">Galería: haz clic en una imagen para usarla como fondo. Las imágenes guardadas se pueden reusar en otros meses o años.</p>
+    <div class="gallery-grid" id="galleryGrid"></div>
   </div>
 
   <div class="action-bar">
     <button class="btn-action btn-generate" id="generateBtn">📅 Generar Calendario</button>
-    <button class="btn-action btn-pdf" id="exportPdfBtn">📄 Descargar PDF</button>
     <button class="btn-action btn-image" id="exportJpgBtn">🖼️ Descargar Imagen</button>
   </div>
 
@@ -86,6 +101,8 @@
   let currentYear = new Date().getFullYear();
   let currentMonth = new Date().getMonth();
   let bgImageData = null;
+  let bgImgEl = null;
+  let gallery = {};
 
   let data = {
     groups: {
@@ -93,7 +110,8 @@
       2: { name: 'Grandes', children: [] }
     },
     calendar: {},
-    menuCount: 44
+    menuCount: 44,
+    cellStyle: { white: true, opacity: 85 }
   };
 
   // Función, no constante: cada mes necesita sus propios arreglos y objetos
@@ -118,6 +136,7 @@
       db = getDatabase(app);
       useFirebase = true;
       listenFirebase();
+      listenGallery();
     } catch(e) {
       console.warn('Firebase no disponible, usando localStorage', e);
     }
@@ -138,6 +157,8 @@
           if (!cal[k].dayLabels) cal[k].dayLabels = {};
         }
         data.calendar = cal;
+        data.bgImageId = val.bgImageId || null;
+        data.cellStyle = val.cellStyle || data.cellStyle;
         renderAll();
       }
     });
@@ -162,13 +183,194 @@
   }
 
   function loadLocal() {
+    loadGalleryLocal();
     const saved = localStorage.getItem('evi-menu-data');
     if (saved) {
       const parsed = JSON.parse(saved);
       data.groups = parsed.groups || data.groups;
       data.calendar = parsed.calendar || {};
       data.menuCount = parsed.menuCount || 44;
+      data.bgImageId = parsed.bgImageId || null;
+      data.cellStyle = parsed.cellStyle || data.cellStyle;
     }
+  }
+
+  // ===== Galería de imágenes de fondo =====
+  const GALLERY_PATH = 'evi-menu-gallery';
+
+  function loadGalleryLocal() {
+    try {
+      gallery = JSON.parse(localStorage.getItem('evi-menu-gallery') || '{}') || {};
+    } catch(e) {
+      gallery = {};
+    }
+  }
+
+  function saveGalleryLocal() {
+    localStorage.setItem('evi-menu-gallery', JSON.stringify(gallery));
+  }
+
+  async function listenGallery() {
+    if (!useFirebase || !db) return;
+    const { ref: dbRef, onValue } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
+    onValue(dbRef(db, GALLERY_PATH), (snapshot) => {
+      gallery = snapshot.val() || {};
+      applyBackground();
+      renderGallery();
+    });
+  }
+
+  // Reduce la imagen a 1400 px y la guarda como JPEG para que ocupe poco espacio
+  function compressImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = reject;
+        img.onload = () => {
+          const max = 1400;
+          const scale = Math.min(1, max / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addToGallery(name, dataUrl) {
+    const id = 'img' + Date.now();
+    const item = { name: name, data: dataUrl, createdAt: Date.now() };
+    gallery[id] = item;
+
+    if (useFirebase && db) {
+      try {
+        const { ref: dbRef, set } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
+        await set(dbRef(db, GALLERY_PATH + '/' + id), item);
+        return id;
+      } catch(e) {
+        console.warn('Error guardando imagen en Firebase', e);
+        delete gallery[id];
+        alert('No se pudo guardar la imagen en la nube: ' + (e.code || e.message || e) + '. Revisa la conexión e intenta de nuevo.');
+        return null;
+      }
+    }
+
+    try {
+      saveGalleryLocal();
+      return id;
+    } catch(e) {
+      delete gallery[id];
+      alert('No hay espacio en el navegador para esta imagen. Elimina otras o usa una más chica.');
+      return null;
+    }
+  }
+
+  async function deleteFromGallery(id) {
+    if (!confirm('¿Eliminar esta imagen de la galería?')) return;
+
+    if (useFirebase && db) {
+      try {
+        const { ref: dbRef, remove } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
+        await remove(dbRef(db, GALLERY_PATH + '/' + id));
+      } catch(e) {
+        console.warn('Error eliminando imagen', e);
+        alert('No se pudo eliminar la imagen. Intenta de nuevo.');
+        return;
+      }
+    }
+
+    delete gallery[id];
+    if (!useFirebase) saveGalleryLocal();
+    if (data.bgImageId === id) {
+      data.bgImageId = null;
+      saveData();
+    }
+    applyBackground();
+    renderGallery();
+  }
+
+  function currentBgId() {
+    return data.bgImageId && gallery[data.bgImageId] ? data.bgImageId : null;
+  }
+
+  function selectBackground(id) {
+    data.bgImageId = id || null;
+    saveData();
+    applyBackground();
+    renderGallery();
+  }
+
+  function applyBackground() {
+    const id = currentBgId();
+    bgImageData = id ? gallery[id].data : null;
+    bgImgEl = null;
+    if (bgImageData) {
+      bgImgEl = new Image();
+      bgImgEl.src = bgImageData;
+    }
+
+    const preview = document.getElementById('bgPreview');
+    const removeBtn = document.getElementById('removeBgImage');
+    const bgDisplay = document.getElementById('bgImageDisplay');
+    if (bgImageData) {
+      preview.src = bgImageData;
+      preview.style.display = 'block';
+      removeBtn.style.display = 'block';
+      bgDisplay.src = bgImageData;
+    } else {
+      preview.style.display = 'none';
+      removeBtn.style.display = 'none';
+      bgDisplay.removeAttribute('src');
+      bgDisplay.style.display = 'none';
+    }
+  }
+
+  function renderGallery() {
+    const grid = document.getElementById('galleryGrid');
+    grid.innerHTML = '';
+    const ids = Object.keys(gallery).sort((a, b) => (gallery[a].createdAt || 0) - (gallery[b].createdAt || 0));
+    if (ids.length === 0) {
+      grid.innerHTML = '<p class="hint">Aún no hay imágenes guardadas.</p>';
+      return;
+    }
+
+    const activeId = currentBgId();
+    ids.forEach(id => {
+      const item = document.createElement('div');
+      item.className = 'gallery-item' + (id === activeId ? ' selected' : '');
+
+      const img = document.createElement('img');
+      img.src = gallery[id].data;
+      img.alt = gallery[id].name || 'Imagen';
+      img.addEventListener('click', () => selectBackground(id));
+
+      const name = document.createElement('span');
+      name.className = 'gallery-name';
+      name.textContent = gallery[id].name || 'Sin nombre';
+
+      const del = document.createElement('button');
+      del.className = 'gallery-del';
+      del.textContent = '✕';
+      del.title = 'Eliminar de la galería';
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteFromGallery(id);
+      });
+
+      item.appendChild(img);
+      item.appendChild(name);
+      item.appendChild(del);
+      grid.appendChild(item);
+    });
   }
 
   function renderChildList(groupId) {
@@ -378,6 +580,36 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       grid.appendChild(cell);
     }
     renderDisabledLabels();
+    renderStartMenu();
+  }
+
+  function renderStartMenu() {
+    const calData = data.calendar[getCalendarKey()] || {};
+    document.getElementById('startMenu').value = calData.startMenu || '';
+  }
+
+  function cellBgColor(isDisabled) {
+    const s = data.cellStyle || { white: true, opacity: 85 };
+    const a = (s.opacity / 100).toFixed(2);
+    if (!s.white) {
+      return isDisabled ? 'rgba(233,236,239,0.6)' : null;
+    }
+    return isDisabled ? 'rgba(233,236,239,' + a + ')' : 'rgba(255,255,255,' + a + ')';
+  }
+
+  function renderCellControls() {
+    const s = data.cellStyle || { white: true, opacity: 85 };
+    document.getElementById('cellBgToggle').checked = !!s.white;
+    document.getElementById('cellOpacity').value = s.opacity;
+    document.getElementById('cellOpacity').disabled = !s.white;
+    document.getElementById('cellOpacityLabel').textContent = s.opacity + '%';
+  }
+
+  function setCellStyle(changes) {
+    data.cellStyle = Object.assign({ white: true, opacity: 85 }, data.cellStyle, changes);
+    saveData();
+    renderCellControls();
+    if (lastCal) drawPreview(lastCal);
   }
 
   function renderDisabledLabels() {
@@ -545,6 +777,10 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     if (prevCal && prevCal.lastMenuNumber) {
       startMenuNumber = (prevCal.lastMenuNumber % menuCount) + 1;
     }
+    // Si el usuario forzó el menú inicial de este mes, se respeta
+    if (calData.startMenu) {
+      startMenuNumber = ((calData.startMenu - 1) % menuCount) + 1;
+    }
 
     let menuNumber = startMenuNumber;
     const menuNumbers = {};
@@ -578,9 +814,11 @@ container.querySelectorAll('.btn-move').forEach(btn => {
   }
 
   function generateAll() {
-    const cal = generateCombinedCalendar();
-    lastCal = cal;
+    lastCal = generateCombinedCalendar();
+    drawPreview(lastCal);
+  }
 
+  function drawPreview(cal) {
     const container = document.getElementById('calendarContent');
     const preview = document.getElementById('calendarPreview');
     preview.style.display = 'block';
@@ -594,6 +832,8 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       html += '<p style="text-align:center;color:#999">Agrega niños a los grupos para generar el calendario</p>';
     }
 
+    html += '<div class="calendar-footer">' + getFooterLines().map(l => '<p>' + escapeHtml(l) + '</p>').join('') + '</div>';
+
     container.innerHTML = html;
 
     const bgDisplay = document.getElementById('bgImageDisplay');
@@ -603,6 +843,18 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     } else {
       bgDisplay.style.display = 'none';
     }
+  }
+
+  // Leyendas fijas que siempre van bajo el calendario
+  function getFooterLines() {
+    // Se suman 2 por las maestras
+    const n1 = (data.groups[1].children || []).length + 2;
+    const n2 = (data.groups[2].children || []).length + 2;
+    return [
+      'SUJETO A CAMBIO PREVIO AVISO',
+      'MENÚ PARA CHICOS ' + n1 + ' PERSONAS',
+      'MENÚ PARA GRANDES ' + n2 + ' PERSONAS'
+    ];
   }
 
   function renderCalendarTable(cal) {
@@ -622,7 +874,8 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       const isDisabled = cal.disabledDays.includes(d);
       const cellClass = isDisabled ? 'cell-disabled' : 'cell-active';
 
-      html += '<td class="' + cellClass + '">';
+      const bg = cellBgColor(isDisabled);
+      html += '<td class="' + cellClass + '"' + (bg ? ' style="background:' + bg + '"' : '') + '>';
       html += '<span class="day-number">' + d + '</span>';
 
       if (isDisabled && cal.dayLabels && cal.dayLabels[d]) {
@@ -631,12 +884,15 @@ container.querySelectorAll('.btn-move').forEach(btn => {
 
       if (!isDisabled) {
         const isSpecial = cal.specialDays && cal.specialDays.includes(d);
-        const mn = isSpecial ? 'Especial' : (cal.menuNumbers[d] ? 'M' + cal.menuNumbers[d] : '');
+        const mn = isSpecial ? 'Especial' : (cal.menuNumbers[d] ? 'M-' + cal.menuNumbers[d] : '');
         if (cal.assignment1 && cal.assignment1[d]) {
-          html += '<span class="child-name group1">' + cal.assignment1[d] + ' <span class="menu-badge">Menú ' + mn + '</span></span>';
+          html += '<span class="child-name group1">' + escapeHtml(cal.assignment1[d]) + ' - Chicos</span>';
         }
         if (cal.assignment2 && cal.assignment2[d]) {
-          html += '<span class="child-name group2">' + cal.assignment2[d] + ' <span class="menu-badge">Menú ' + mn + '</span></span>';
+          html += '<span class="child-name group2">' + escapeHtml(cal.assignment2[d]) + ' - Grandes</span>';
+        }
+        if (mn) {
+          html += '<span class="menu-number">' + mn + '</span>';
         }
       }
 
@@ -660,43 +916,6 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     return html;
   }
 
-  function exportPDF() {
-    const cal = lastCal;
-
-    if (!cal || (!cal.assignment1 && !cal.assignment2)) {
-      alert('Primero genera el calendario');
-      return;
-    }
-
-    if (typeof window.jspdf === 'undefined') {
-      alert('La librería de PDF aún no se ha cargado. Recarga la página e intenta de nuevo.');
-      return;
-    }
-
-    const btn = document.getElementById('exportPdfBtn');
-    btn.textContent = '⏳ Generando PDF...';
-    btn.disabled = true;
-
-    try {
-      const { jsPDF } = window.jspdf;
-      const doc = new jsPDF({ orientation: 'landscape', unit: 'in', format: 'letter' });
-      const pageW = doc.internal.pageSize.getWidth();
-      const pageH = doc.internal.pageSize.getHeight();
-
-      const canvas = renderCalendarToCanvas(cal, 1200, 800);
-      const imgData = canvas.toDataURL('image/jpeg', 0.92);
-      doc.addImage(imgData, 'JPEG', 0, 0, pageW, pageH);
-
-      doc.save('calendario-menu-' + MONTH_NAMES[currentMonth].toLowerCase() + '-' + currentYear + '.pdf');
-    } catch(e) {
-      console.error('Error generando PDF', e);
-      alert('Error al generar el PDF: ' + e.message);
-    }
-
-    btn.textContent = '📄 Descargar PDF';
-    btn.disabled = false;
-  }
-
   function renderCalendarToCanvas(cal, W, H) {
     const canvas = document.createElement('canvas');
     canvas.width = W;
@@ -711,11 +930,9 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, W, H);
 
-    if (bgImageData) {
-      const bgImg = new Image();
-      bgImg.src = bgImageData;
+    if (bgImgEl && bgImgEl.complete && bgImgEl.naturalWidth) {
       ctx.globalAlpha = 0.5;
-      ctx.drawImage(bgImg, 0, 0, W, H);
+      ctx.drawImage(bgImgEl, 0, 0, W, H);
       ctx.globalAlpha = 1.0;
     }
 
@@ -743,13 +960,14 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       if (dow !== 0 && dow !== 6) totalDays++;
     }
     const numRows = Math.ceil((totalDays + cal.firstDay) / numCols);
-    const rowH = Math.min((H - y - margin) / numRows, 130);
+    const footerH = 60;
+    const rowH = Math.min((H - y - margin - footerH) / numRows, 130);
     const halfH = rowH / 2;
 
     let col = cal.firstDay;
     for (let i = 0; i < cal.firstDay; i++) {
-      ctx.strokeStyle = '#dee2e6';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 2;
       ctx.strokeRect(margin + i * colW, y, colW, rowH);
     }
 
@@ -760,14 +978,14 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       const isDis = cal.disabledDays.includes(d);
       const x = margin + col * colW;
 
-      ctx.globalAlpha = 0.7;
-      ctx.fillStyle = isDis ? '#e9ecef' : '#fff';
-      ctx.fillRect(x, y, colW, rowH);
+      const cellBg = cellBgColor(isDis);
+      if (cellBg) {
+        ctx.fillStyle = cellBg;
+        ctx.fillRect(x, y, colW, rowH);
+      }
 
-      ctx.globalAlpha = 1.0;
-
-      ctx.strokeStyle = '#b4b4b4';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 2;
       ctx.strokeRect(x, y, colW, rowH);
 
       ctx.font = 'bold 16px Arial, sans-serif';
@@ -777,28 +995,31 @@ container.querySelectorAll('.btn-move').forEach(btn => {
       ctx.fillText(String(d), x + 8, y + 6);
 
       if (isDis && cal.dayLabels && cal.dayLabels[d]) {
-        ctx.font = 'italic 13px Arial, sans-serif';
-        ctx.fillStyle = '#555';
+        ctx.font = 'italic bold 18px Arial, sans-serif';
+        ctx.fillStyle = '#333';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(cal.dayLabels[d], x + colW / 2, y + halfH, colW - 10);
+        ctx.fillText(cal.dayLabels[d], x + colW / 2, y + rowH / 2, colW - 10);
       }
 
       const isSpecial = cal.specialDays && cal.specialDays.includes(d);
-      const mn = isSpecial ? 'Especial' : (cal.menuNumbers[d] ? 'M' + cal.menuNumbers[d] : '');
+      const mn = isSpecial ? 'Especial' : (cal.menuNumbers[d] ? 'M-' + cal.menuNumbers[d] : '');
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       if (cal.assignment1 && cal.assignment1[d]) {
-        ctx.font = 'bold 14px Arial, sans-serif';
-        ctx.fillStyle = '#C83232';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(cal.assignment1[d] + ' - Chicos (' + mn + ')', x + colW / 2, y + halfH - 15, colW - 10);
+        ctx.font = 'bold 15px Arial, sans-serif';
+        ctx.fillStyle = '#8B1A1A';
+        ctx.fillText(cal.assignment1[d] + ' - Chicos', x + colW / 2, y + rowH * 0.38, colW - 10);
       }
       if (cal.assignment2 && cal.assignment2[d]) {
-        ctx.font = 'bold 14px Arial, sans-serif';
-        ctx.fillStyle = '#1E50AA';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(cal.assignment2[d] + ' - Grandes (' + mn + ')', x + colW / 2, y + halfH + 20, colW - 10);
+        ctx.font = 'bold 15px Arial, sans-serif';
+        ctx.fillStyle = '#0F2F6B';
+        ctx.fillText(cal.assignment2[d] + ' - Grandes', x + colW / 2, y + rowH * 0.62, colW - 10);
+      }
+      if (mn) {
+        ctx.font = 'bold 17px Arial, sans-serif';
+        ctx.fillStyle = '#000';
+        ctx.fillText(mn, x + colW / 2, y + rowH * 0.86, colW - 10);
       }
 
       col++;
@@ -810,12 +1031,21 @@ container.querySelectorAll('.btn-move').forEach(btn => {
 
     if (col > 0) {
       while (col < numCols) {
-        ctx.strokeStyle = '#dee2e6';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 2;
         ctx.strokeRect(margin + col * colW, y, colW, rowH);
         col++;
       }
     }
+
+    // Leyendas fijas bajo el calendario
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 13px Arial, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    getFooterLines().forEach((line, i) => {
+      ctx.fillText(line, margin, H - footerH + 6 + i * 16);
+    });
 
     return canvas;
   }
@@ -853,16 +1083,17 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     }
   }
 
-  function handleImageUpload(file) {
+  async function handleImageUpload(file) {
     if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = function(e) {
-      bgImageData = e.target.result;
-      document.getElementById('bgPreview').src = bgImageData;
-      document.getElementById('bgPreview').style.display = 'block';
-      document.getElementById('removeBgImage').style.display = 'block';
-    };
-    reader.readAsDataURL(file);
+    try {
+      const dataUrl = await compressImage(file);
+      const name = file.name.replace(/\.[^.]+$/, '');
+      const id = await addToGallery(name, dataUrl);
+      if (id) selectBackground(id);
+    } catch(e) {
+      console.error('Error procesando imagen', e);
+      alert('No se pudo cargar la imagen. Intenta con otra.');
+    }
   }
 
   function renderAll() {
@@ -872,11 +1103,9 @@ container.querySelectorAll('.btn-move').forEach(btn => {
     renderDisabledDays();
     renderSpecialDays();
     document.getElementById('menuCount').value = data.menuCount || 44;
-    if (bgImageData) {
-      document.getElementById('bgPreview').src = bgImageData;
-      document.getElementById('bgPreview').style.display = 'block';
-      document.getElementById('removeBgImage').style.display = 'block';
-    }
+    renderCellControls();
+    applyBackground();
+    renderGallery();
   }
 
   document.querySelectorAll('.btn-add').forEach(btn => {
@@ -909,7 +1138,6 @@ container.querySelectorAll('.btn-move').forEach(btn => {
   });
 
   document.getElementById('generateBtn').addEventListener('click', generateAll);
-  document.getElementById('exportPdfBtn').addEventListener('click', exportPDF);
   document.getElementById('exportJpgBtn').addEventListener('click', exportJPG);
   document.getElementById('menuCount').addEventListener('change', function() {
     data.menuCount = parseInt(this.value) || 44;
@@ -925,10 +1153,29 @@ container.querySelectorAll('.btn-move').forEach(btn => {
   });
 
   document.getElementById('removeBgImage').addEventListener('click', function() {
-    bgImageData = null;
-    document.getElementById('bgPreview').style.display = 'none';
-    document.getElementById('removeBgImage').style.display = 'none';
-    document.getElementById('bgImageDisplay').style.display = 'none';
+    selectBackground(null);
+  });
+
+  document.getElementById('startMenu').addEventListener('change', function() {
+    const key = getCalendarKey();
+    const n = parseInt(this.value);
+    if (!data.calendar[key]) {
+      data.calendar[key] = newCal();
+    }
+    data.calendar[key].startMenu = n >= 1 ? n : null;
+    saveData();
+  });
+
+  document.getElementById('cellBgToggle').addEventListener('change', function() {
+    setCellStyle({ white: this.checked });
+  });
+
+  document.getElementById('cellOpacity').addEventListener('input', function() {
+    document.getElementById('cellOpacityLabel').textContent = this.value + '%';
+  });
+
+  document.getElementById('cellOpacity').addEventListener('change', function() {
+    setCellStyle({ opacity: parseInt(this.value) });
   });
 
   loadLocal();
