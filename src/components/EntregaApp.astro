@@ -31,6 +31,7 @@
     <div class="entrega-topbar">
       <button class="back-btn" id="backToModes2">← Cambiar modo</button>
       <h3>🏫 Modo Salón</h3>
+      <button class="btn-sound" id="enableSoundBtn">🔊 Activar sonido</button>
       <button class="btn-gear" id="openEntregaSettings2">⚙️</button>
     </div>
     <div class="salon-active" id="salonActive">
@@ -317,6 +318,217 @@
     }
   }
 
+  // ===== Audio guardado por niño (ver scripts/generar_audios.py) =====
+  function slugify(text) {
+    return String(text).normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  }
+
+  function playName(child) {
+    return new Promise((resolve) => {
+      const fallback = () => speak(child.name).then(resolve);
+      const audio = new Audio('/audio/ninos/' + slugify(child.name) + '.mp3');
+      audio.onended = resolve;
+      audio.onerror = fallback;
+      audio.play().catch(fallback);
+    });
+  }
+
+  // ===== Sorpresas: confeti 3D, sonido de celebración y personaje cada cierto número =====
+  const SURPRISE_CONFETTI_CHANCE = 0.4;   // 40 % de los niños
+  const SURPRISE_CHARACTER_EVERY = 6;     // cada 6 anunciados aparece el pingüino
+  const THREE_URL = 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+  let announcementCount = 0;
+  let audioCtx = null;
+  let threePromise = null;
+
+  function ensureAudioContext() {
+    if (!audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) audioCtx = new Ctx();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  }
+
+  function playCelebrationSound() {
+    const ctx = audioCtx;
+    if (!ctx) return;
+    const t0 = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
+      const start = t0 + i * 0.09;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.2, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.4);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.45);
+    });
+  }
+
+  function loadThree() {
+    if (!threePromise) threePromise = import(THREE_URL);
+    return threePromise;
+  }
+
+  function getSurpriseLayer() {
+    let layer = document.getElementById('surpriseLayer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'surpriseLayer';
+      layer.className = 'surprise-layer';
+      layer.style.display = 'none';
+      document.body.appendChild(layer);
+    }
+    return layer;
+  }
+
+  function makePenguin(THREE) {
+    const group = new THREE.Group();
+    const black = new THREE.MeshLambertMaterial({ color: 0x1f2430 });
+    const white = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const orange = new THREE.MeshLambertMaterial({ color: 0xff9800 });
+
+    const body = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), black);
+    body.scale.set(0.9, 1.1, 0.8);
+    group.add(body);
+
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), white);
+    belly.scale.set(0.6, 0.85, 0.45);
+    belly.position.z = 0.35;
+    group.add(belly);
+
+    [-0.3, 0.3].forEach(x => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), white);
+      eye.position.set(x, 0.5, 0.7);
+      group.add(eye);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 8), black);
+      pupil.position.set(x, 0.5, 0.84);
+      group.add(pupil);
+    });
+
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.4, 16), orange);
+    beak.rotation.x = Math.PI / 2;
+    beak.position.set(0, 0.25, 0.9);
+    group.add(beak);
+
+    [-0.35, 0.35].forEach(x => {
+      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 12), orange);
+      foot.scale.set(1.2, 0.5, 1.5);
+      foot.position.set(x, -1.1, 0.25);
+      group.add(foot);
+      const wing = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 12), black);
+      wing.scale.set(0.35, 0.9, 0.3);
+      wing.position.set(x * 2.6, -0.1, 0);
+      group.add(wing);
+    });
+
+    group.scale.setScalar(1.1);
+    return group;
+  }
+
+  async function runSurprise(opts) {
+    let THREE;
+    try {
+      THREE = await loadThree();
+    } catch(e) {
+      console.warn('three.js no cargó; se omite la sorpresa', e);
+      return;
+    }
+
+    const layer = getSurpriseLayer();
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(w, h);
+    layer.innerHTML = '';
+    layer.appendChild(renderer.domElement);
+    layer.style.display = 'block';
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, w / h, 0.1, 100);
+    camera.position.z = 10;
+    const halfH = 10 * Math.tan(THREE.MathUtils.degToRad(25));
+    const halfW = halfH * (w / h);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+    const light = new THREE.DirectionalLight(0xffffff, 0.8);
+    light.position.set(3, 5, 5);
+    scene.add(light);
+
+    const pieces = [];
+    if (opts.confetti) {
+      const colors = [0xff5252, 0xffd740, 0x40c4ff, 0x69f0ae, 0xe040fb];
+      const geo = new THREE.PlaneGeometry(0.2, 0.13);
+      for (let i = 0; i < 120; i++) {
+        const mat = new THREE.MeshBasicMaterial({ color: colors[i % colors.length], side: THREE.DoubleSide });
+        const piece = new THREE.Mesh(geo, mat);
+        piece.position.set((Math.random() * 2 - 1) * halfW, halfH + Math.random() * 3, (Math.random() - 0.5) * 2);
+        piece.userData.vy = -(1.8 + Math.random() * 2.2);
+        piece.userData.spin = (Math.random() - 0.5) * 8;
+        scene.add(piece);
+        pieces.push(piece);
+      }
+    }
+
+    let penguin = null;
+    if (opts.character) {
+      penguin = makePenguin(THREE);
+      penguin.position.set(0, -0.6, 0);
+      penguin.scale.setScalar(0.01);
+      scene.add(penguin);
+    }
+
+    const duration = opts.character ? 4200 : 3000;
+    const start = performance.now();
+    let last = start;
+
+    function frame(now) {
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      const t = (now - start) / 1000;
+
+      pieces.forEach(p => {
+        p.position.y += p.userData.vy * dt;
+        p.rotation.x += p.userData.spin * dt;
+        p.rotation.z += p.userData.spin * dt * 0.6;
+      });
+
+      if (penguin) {
+        const grow = Math.min(1, t / 0.6);
+        penguin.scale.setScalar(1.1 * (1 - Math.pow(1 - grow, 3)));
+        penguin.rotation.y += dt * 2.2;
+        penguin.position.y = -0.6 + Math.abs(Math.sin(t * 4)) * 0.5;
+      }
+
+      renderer.render(scene, camera);
+
+      if (now - start < duration) {
+        requestAnimationFrame(frame);
+      } else {
+        renderer.dispose();
+        layer.innerHTML = '';
+        layer.style.display = 'none';
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // Se llama antes de cada niño anunciado
+  function maybeSurprise() {
+    announcementCount++;
+    const confetti = Math.random() < SURPRISE_CONFETTI_CHANCE;
+    const character = announcementCount % SURPRISE_CHARACTER_EVERY === 0;
+    if (!confetti && !character) return;
+    if (confetti || character) playCelebrationSound();
+    runSurprise({ confetti: confetti, character: character });
+  }
+
   async function processQueue() {
     const next = announcementQueue.find(q => q.status === 'pending');
     if (!next) {
@@ -331,7 +543,8 @@
     for (const child of childrenForTTS) {
       next.currentChild = child;
       renderQueue();
-      await speak(child.name);
+      maybeSurprise();
+      await playName(child);
       await new Promise(r => setTimeout(r, 1500));
     }
 
@@ -823,6 +1036,12 @@
     document.getElementById('addFamilyForm').style.display = 'none';
     cancelChildEdit();
     renderFamiliesAdmin();
+  });
+
+  document.getElementById('enableSoundBtn').addEventListener('click', function() {
+    ensureAudioContext();
+    this.textContent = '🔊 Sonido activo';
+    this.disabled = true;
   });
 
   initFirebase();

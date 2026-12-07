@@ -1,0 +1,221 @@
+<div class="attendance-dash" id="attendanceDash" style="display:none">
+  <div class="entrega-topbar">
+    <button class="back-btn" id="attBack">← Panel</button>
+    <h3>📊 Asistencia</h3>
+  </div>
+
+  <div class="att-filters">
+    <label>Desde <input type="date" id="attFrom"></label>
+    <label>Hasta <input type="date" id="attTo"></label>
+    <label>Comparar dentro de
+      <select id="attGroup">
+        <option value="all">Todos</option>
+        <option value="casa">Casa de Niños</option>
+        <option value="talleres">Talleres 1 a 3</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="att-grid">
+    <section class="att-card">
+      <h4>🏃 Primeros en llegar</h4>
+      <p class="hint">Promedio de hora de llegada. Más larga la barra, más temprano llega.</p>
+      <div id="attArrivals"></div>
+    </section>
+    <section class="att-card">
+      <h4>🏠 Últimos en irse</h4>
+      <p class="hint">Promedio de hora de salida. Más larga la barra, más tarde se va.</p>
+      <div id="attDepartures"></div>
+    </section>
+  </div>
+
+  <p class="hint" id="attSummary"></p>
+</div>
+
+<script is:inline>
+(function() {
+  const CDMX_TZ = 'America/Mexico_City';
+  let families = {};
+  let attendance = {};
+
+  function childKey(name) {
+    return String(name).replace(/[.#$[\]/]/g, '_').trim();
+  }
+
+  function cdmxDateKey(ts) {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: CDMX_TZ, year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(new Date(ts));
+  }
+
+  function cdmxMinutes(ts) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: CDMX_TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    }).formatToParts(new Date(ts));
+    const h = parseInt(parts.find(p => p.type === 'hour').value, 10);
+    const m = parseInt(parts.find(p => p.type === 'minute').value, 10);
+    return h * 60 + m;
+  }
+
+  function formatMinutes(min) {
+    const h = Math.floor(min / 60);
+    const m = Math.round(min % 60);
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  }
+
+  function values(x) {
+    if (!x) return [];
+    return Array.isArray(x) ? x : Object.values(x);
+  }
+
+  function groupOf(taller) {
+    return taller === 'casa' ? 'casa' : 'talleres';
+  }
+
+  // Une los registros de asistencia con los niños, dentro del rango de fechas
+  function collectRecords(from, to) {
+    const byChild = {};
+    Object.keys(attendance).forEach(dateKey => {
+      if (dateKey < from || dateKey > to) return;
+      const day = attendance[dateKey] || {};
+      Object.keys(day).forEach(familyId => {
+        const family = families[familyId];
+        if (!family) return;
+        values(family.children).forEach(child => {
+          if (!child || !child.name) return;
+          const rec = (day[familyId] || {})[childKey(child.name)];
+          if (!rec) return;
+          const id = familyId + '|' + childKey(child.name);
+          if (!byChild[id]) {
+            byChild[id] = { name: child.name, group: groupOf(child.taller), llegadas: [], salidas: [] };
+          }
+          if (rec.llegada) byChild[id].llegadas.push(cdmxMinutes(rec.llegada));
+          if (rec.salida) byChild[id].salidas.push(cdmxMinutes(rec.salida));
+        });
+      });
+    });
+    return Object.values(byChild);
+  }
+
+  function average(list) {
+    return list.reduce((a, b) => a + b, 0) / list.length;
+  }
+
+  // Barra: 100% para el mejor, reduce hacia el peor (mínimo 15% para que se vea)
+  function barPercent(value, best, worst) {
+    if (best === worst) return 100;
+    const t = Math.abs(value - best) / Math.abs(worst - best);
+    return Math.round(100 - t * 85);
+  }
+
+  function renderRanking(container, rows, field, sortFn, bestValue, worstValue) {
+    container.innerHTML = '';
+    if (rows.length === 0) {
+      container.innerHTML = '<p class="hint">Sin registros en este rango.</p>';
+      return;
+    }
+    rows.sort(sortFn).forEach((row, i) => {
+      const avg = row[field + 'Avg'];
+      const line = document.createElement('div');
+      line.className = 'att-row';
+
+      const pos = document.createElement('span');
+      pos.className = 'att-pos';
+      pos.textContent = (i + 1) + '.';
+
+      const name = document.createElement('span');
+      name.className = 'att-name';
+      name.textContent = row.name;
+
+      const bar = document.createElement('div');
+      bar.className = 'att-bar';
+      const fill = document.createElement('div');
+      fill.className = 'att-fill ' + (field === 'llegadas' ? 'arrival' : 'departure');
+      fill.style.width = barPercent(avg, bestValue, worstValue) + '%';
+      bar.appendChild(fill);
+
+      const info = document.createElement('span');
+      info.className = 'att-time';
+      info.textContent = formatMinutes(avg) + ' · ' + row[field].length + ' día(s)';
+
+      line.appendChild(pos);
+      line.appendChild(name);
+      line.appendChild(bar);
+      line.appendChild(info);
+      container.appendChild(line);
+    });
+  }
+
+  function render() {
+    const from = document.getElementById('attFrom').value;
+    const to = document.getElementById('attTo').value;
+    const group = document.getElementById('attGroup').value;
+    if (!from || !to) return;
+
+    let rows = collectRecords(from, to).filter(r => group === 'all' || r.group === group);
+    rows.forEach(r => {
+      r.llegadasAvg = r.llegadas.length ? average(r.llegadas) : null;
+      r.salidasAvg = r.salidas.length ? average(r.salidas) : null;
+    });
+
+    const arrivals = rows.filter(r => r.llegadasAvg !== null);
+    const departures = rows.filter(r => r.salidasAvg !== null);
+
+    const arrMin = arrivals.length ? Math.min(...arrivals.map(r => r.llegadasAvg)) : 0;
+    const arrMax = arrivals.length ? Math.max(...arrivals.map(r => r.llegadasAvg)) : 0;
+    renderRanking(document.getElementById('attArrivals'), arrivals, 'llegadas',
+      (a, b) => a.llegadasAvg - b.llegadasAvg, arrMin, arrMax);
+
+    const depMin = departures.length ? Math.min(...departures.map(r => r.salidasAvg)) : 0;
+    const depMax = departures.length ? Math.max(...departures.map(r => r.salidasAvg)) : 0;
+    renderRanking(document.getElementById('attDepartures'), departures, 'salidas',
+      (a, b) => b.salidasAvg - a.salidasAvg, depMax, depMin);
+
+    const days = Object.keys(attendance).filter(d => d >= from && d <= to).length;
+    document.getElementById('attSummary').textContent =
+      days + ' día(s) con registros en este rango. Los niños que no aparecen no fueron registrados ese día.';
+  }
+
+  function setDefaultDates() {
+    const today = cdmxDateKey(Date.now());
+    document.getElementById('attFrom').value = today.slice(0, 8) + '01';
+    document.getElementById('attTo').value = today;
+  }
+
+  async function startDashboard() {
+    const config = window.FIREBASE_CONFIG;
+    if (!config || !config.apiKey) return;
+    const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
+    const { getDatabase, ref, onValue } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
+    const db = getDatabase(initializeApp(config, 'asistencia'));
+
+    onValue(ref(db, 'entrega/families'), (snap) => {
+      families = snap.val() || {};
+      render();
+    });
+    onValue(ref(db, 'entrega/attendance'), (snap) => {
+      attendance = snap.val() || {};
+      render();
+    });
+  }
+
+  document.getElementById('openAttendance').addEventListener('click', function() {
+    document.querySelector('.admin-panel').style.display = 'none';
+    document.getElementById('attendanceDash').style.display = 'block';
+    if (!document.getElementById('attFrom').value) setDefaultDates();
+    render();
+  });
+
+  document.getElementById('attBack').addEventListener('click', function() {
+    document.getElementById('attendanceDash').style.display = 'none';
+    document.querySelector('.admin-panel').style.display = 'block';
+  });
+
+  document.getElementById('attFrom').addEventListener('change', render);
+  document.getElementById('attTo').addEventListener('change', render);
+  document.getElementById('attGroup').addEventListener('change', render);
+
+  setDefaultDates();
+  startDashboard().catch(e => console.error('Error cargando asistencia', e));
+})();
+</script>
